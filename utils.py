@@ -9,6 +9,10 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputMediaAudio,
+    InputMediaDocument,
+    InputMediaPhoto,
+    InputMediaVideo,
     Message,
 )
 
@@ -65,6 +69,48 @@ def extract_content(message: Message) -> dict:
     return bundle
 
 
+ALBUM_TYPES = {
+    "photo": InputMediaPhoto,
+    "video": InputMediaVideo,
+    "document": InputMediaDocument,
+    "audio": InputMediaAudio,
+}
+
+
+def extract_album(messages: list) -> list[dict]:
+    """Turns an album (media group) into a storable list of media."""
+    album: list[dict] = []
+    for message in messages:
+        bundle = extract_content(message)
+        if bundle["media_id"] and bundle["content_type"] in ALBUM_TYPES:
+            album.append({"type": bundle["content_type"], "id": bundle["media_id"]})
+    return album[:10]
+
+
+def build_album(media: list[dict]) -> list:
+    """Telegram only mixes photo+video; documents and audio stay alone."""
+    if not media:
+        return []
+    lead = media[0]["type"]
+    if lead in ("photo", "video"):
+        allowed = {"photo", "video"}
+    else:
+        allowed = {lead}
+    return [
+        ALBUM_TYPES[item["type"]](media=item["id"])
+        for item in media
+        if item["type"] in allowed and item["type"] in ALBUM_TYPES
+    ][:10]
+
+
+def album_caption(media: list[dict]) -> str:
+    if not media:
+        return "нет"
+    kinds = {item["type"] for item in media}
+    name = "фото" if kinds == {"photo"} else "медиа"
+    return f"альбом, {len(media)} {name}"
+
+
 def parse_buttons(raw: str) -> list[dict]:
     """`Текст | https://...` per line -> list of link buttons."""
     buttons: list[dict] = []
@@ -108,23 +154,33 @@ async def send_content(
     text: str,
     media_id: str,
     markup: Optional[InlineKeyboardMarkup] = None,
+    media_group: Optional[list] = None,
 ) -> Optional[Message]:
     """Sends a stored bundle; falls back to plain text if HTML is broken."""
     text = text or ""
+    album = build_album(media_group or [])
+    if len(album) >= 2:
+        # Telegram forbids buttons on albums, so the text goes right after.
+        await bot.send_media_group(chat_id, album)
+        if text or markup:
+            return await bot.send_message(
+                chat_id, text[:4096] or "⬆️", reply_markup=markup
+            )
+        return None
     kwargs = {"reply_markup": markup}
     try:
         if content_type == "photo" and media_id:
-            return await bot.send_photo(chat_id, media_id, caption=text[:1024], **kwargs)
+            return await bot.send_photo(chat_id, media_id, caption=text[:1024] or None, **kwargs)
         if content_type == "video" and media_id:
-            return await bot.send_video(chat_id, media_id, caption=text[:1024], **kwargs)
+            return await bot.send_video(chat_id, media_id, caption=text[:1024] or None, **kwargs)
         if content_type == "animation" and media_id:
-            return await bot.send_animation(chat_id, media_id, caption=text[:1024], **kwargs)
+            return await bot.send_animation(chat_id, media_id, caption=text[:1024] or None, **kwargs)
         if content_type == "document" and media_id:
-            return await bot.send_document(chat_id, media_id, caption=text[:1024], **kwargs)
+            return await bot.send_document(chat_id, media_id, caption=text[:1024] or None, **kwargs)
         if content_type == "audio" and media_id:
-            return await bot.send_audio(chat_id, media_id, caption=text[:1024], **kwargs)
+            return await bot.send_audio(chat_id, media_id, caption=text[:1024] or None, **kwargs)
         if content_type == "voice" and media_id:
-            return await bot.send_voice(chat_id, media_id, caption=text[:1024], **kwargs)
+            return await bot.send_voice(chat_id, media_id, caption=text[:1024] or None, **kwargs)
         if content_type == "video_note" and media_id:
             return await bot.send_video_note(chat_id, media_id, **kwargs)
         if content_type == "sticker" and media_id:

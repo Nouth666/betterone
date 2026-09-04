@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS sections (
     content_type TEXT DEFAULT 'text',
     text         TEXT DEFAULT '',
     media_id     TEXT DEFAULT '',
+    media_group  TEXT DEFAULT '[]',
     buttons      TEXT DEFAULT '[]',
     position     INTEGER DEFAULT 0,
     is_active    INTEGER DEFAULT 1,
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS broadcasts (
     content_type TEXT,
     text         TEXT,
     media_id     TEXT,
+    media_group  TEXT DEFAULT '[]',
     buttons      TEXT DEFAULT '[]',
     segment      TEXT DEFAULT 'all',
     status       TEXT DEFAULT 'draft',
@@ -107,9 +109,20 @@ def tz_seconds() -> int:
         return 3 * 3600
 
 
+MIGRATIONS = (
+    ("sections", "media_group", "TEXT DEFAULT '[]'"),
+    ("broadcasts", "media_group", "TEXT DEFAULT '[]'"),
+)
+
+
 async def init_db() -> None:
     async with aiosqlite.connect(DB_PATH) as conn:
         await conn.executescript(SCHEMA)
+        for table, column, definition in MIGRATIONS:
+            try:
+                await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            except aiosqlite.OperationalError:
+                pass  # колонка уже есть
         for key, value in DEFAULT_SETTINGS.items():
             await conn.execute(
                 "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, value)
@@ -231,10 +244,11 @@ async def log_event(user_id: int, type_: str, target: str = "") -> None:
 # ---------------------------------------------------------------- sections
 def _row_to_section(row) -> dict:
     section = dict(row)
-    try:
-        section["buttons"] = json.loads(section.get("buttons") or "[]")
-    except json.JSONDecodeError:
-        section["buttons"] = []
+    for field in ("buttons", "media_group"):
+        try:
+            section[field] = json.loads(section.get(field) or "[]")
+        except (json.JSONDecodeError, TypeError):
+            section[field] = []
     return section
 
 
@@ -285,8 +299,9 @@ async def create_section(title: str, parent_id: Optional[int] = None) -> int:
 async def update_section(section_id: int, **fields) -> None:
     if not fields:
         return
-    if "buttons" in fields and not isinstance(fields["buttons"], str):
-        fields["buttons"] = json.dumps(fields["buttons"], ensure_ascii=False)
+    for field in ("buttons", "media_group"):
+        if field in fields and not isinstance(fields[field], str):
+            fields[field] = json.dumps(fields[field], ensure_ascii=False)
     keys = ", ".join(f"{k} = ?" for k in fields)
     async with aiosqlite.connect(DB_PATH) as conn:
         await conn.execute(

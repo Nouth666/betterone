@@ -19,8 +19,10 @@ from handlers.admin import IsAdmin, ui
 from states import BroadcastSG
 from utils import (
     CONTENT_TYPES,
+    album_caption,
     buttons_to_text,
     dumps,
+    extract_album,
     extract_content,
     fmt_ts,
     link_rows,
@@ -75,6 +77,10 @@ async def run_broadcast(bot: Bot, broadcast_id: int) -> None:
     )
     RUNNING[broadcast_id] = True
     markup = _markup(record["buttons"])
+    try:
+        media_group = json.loads(record.get("media_group") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        media_group = []
     delay = 1 / max(1, db.get_int("broadcast_rate", 20))
     sent = failed = blocked = 0
     started = time.monotonic()
@@ -85,14 +91,16 @@ async def run_broadcast(bot: Bot, broadcast_id: int) -> None:
         body = personalize_row(record["text"] or "", first_name, last_name, username, user_id)
         try:
             await send_content(
-                bot, user_id, record["content_type"], body, record["media_id"] or "", markup
+                bot, user_id, record["content_type"], body, record["media_id"] or "",
+                markup, media_group,
             )
             sent += 1
         except TelegramRetryAfter as error:
             await asyncio.sleep(error.retry_after + 1)
             try:
                 await send_content(
-                    bot, user_id, record["content_type"], body, record["media_id"] or "", markup
+                    bot, user_id, record["content_type"], body, record["media_id"] or "",
+                    markup, media_group,
                 )
                 sent += 1
             except Exception:
@@ -182,15 +190,26 @@ async def cb_broadcast_new(callback: CallbackQuery, state: FSMContext) -> None:
     await ui(
         callback,
         "✏️ Пришлите сообщение для рассылки.\n\n"
-        "Текст, фото, видео, GIF, файл, кружок — что угодно, с форматированием.\n"
+        "Текст, фото, видео, GIF, файл, кружок, альбом — что угодно, с форматированием.\n"
         "Подстановки: <code>{name}</code>, <code>{username}</code>.",
         kb.back_kb("adm:bc", "❌ Отмена"),
     )
 
 
 @router.message(BroadcastSG.content)
-async def broadcast_content(message: Message, state: FSMContext) -> None:
+async def broadcast_content(
+    message: Message, state: FSMContext, album: Optional[list] = None
+) -> None:
     bundle = extract_content(message)
+    media = extract_album(album) if album else []
+    bundle["media_group"] = dumps(media)
+    if media:
+        bundle["content_type"] = media[0]["type"]
+        bundle["media_id"] = media[0]["id"]
+        for part in album or []:
+            if (part.caption or "").strip():
+                bundle["text"] = part.html_text
+                break
     if not bundle["text"] and not bundle["media_id"]:
         await message.answer("❌ Пустое сообщение. Пришлите текст или медиа.")
         return
@@ -232,6 +251,7 @@ async def show_broadcast_preview(callback: CallbackQuery, state: FSMContext, bot
         data.get("text", ""),
         data.get("media_id", ""),
         _markup(data.get("buttons", "[]")),
+        json.loads(data.get("media_group", "[]") or "[]"),
     )
     try:
         buttons = json.loads(data.get("buttons", "[]") or "[]")
@@ -242,7 +262,7 @@ async def show_broadcast_preview(callback: CallbackQuery, state: FSMContext, bot
         "👆 <b>Так увидят подписчики</b>\n\n"
         f"Сегмент: <b>{db.SEGMENTS.get(segment, ('Все', ''))[0]}</b>\n"
         f"Получателей: <b>{count}</b>\n"
-        f"Тип: {CONTENT_TYPES.get(data.get('content_type', 'text'), 'текст')}\n"
+        f"Тип: {album_caption(json.loads(data.get('media_group', '[]') or '[]')) if data.get('media_group', '[]') != '[]' else CONTENT_TYPES.get(data.get('content_type', 'text'), 'текст')}\n"
         f"Кнопки:\n<code>{html.escape(buttons_to_text(buttons))}</code>",
         reply_markup=kb.broadcast_confirm_kb(),
     )
@@ -280,6 +300,7 @@ async def broadcast_buttons(message: Message, state: FSMContext, bot: Bot) -> No
         data.get("text", ""),
         data.get("media_id", ""),
         _markup(data.get("buttons", "[]")),
+        json.loads(data.get("media_group", "[]") or "[]"),
     )
     await message.answer(
         "👆 <b>Так увидят подписчики</b>\n\n"
@@ -297,6 +318,7 @@ async def cb_broadcast_go(callback: CallbackQuery, state: FSMContext, bot: Bot) 
         content_type=data.get("content_type", "text"),
         text=data.get("text", ""),
         media_id=data.get("media_id", ""),
+        media_group=data.get("media_group", "[]"),
         buttons=data.get("buttons", "[]"),
         segment=data.get("segment", "all"),
         status="queued",
@@ -341,6 +363,7 @@ async def broadcast_schedule(message: Message, state: FSMContext) -> None:
         content_type=data.get("content_type", "text"),
         text=data.get("text", ""),
         media_id=data.get("media_id", ""),
+        media_group=data.get("media_group", "[]"),
         buttons=data.get("buttons", "[]"),
         segment=data.get("segment", "all"),
         status="scheduled",

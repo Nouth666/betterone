@@ -41,7 +41,13 @@ async def show_menu(bot: Bot, user_id: int, is_admin: bool = False, user=None) -
 
 async def show_section(bot: Bot, user_id: int, section: dict, user=None) -> None:
     await _cleanup(bot, user_id)
-    text = section["text"] or "<i>Содержимое раздела ещё не заполнено.</i>"
+    text = section["text"]
+    if not text:
+        if section.get("media_group"):
+            # под альбомом кнопки живут отдельным сообщением — ему нужен заголовок
+            text = f"<b>{html.escape(section['title'])}</b>"
+        elif not section["media_id"]:
+            text = "<i>Содержимое раздела ещё не заполнено.</i>"
     if user is not None:
         text = personalize(text, user)
     message = await send_content(
@@ -51,6 +57,7 @@ async def show_section(bot: Bot, user_id: int, section: dict, user=None) -> None
         text,
         section["media_id"],
         await kb.section_kb(section),
+        section.get("media_group"),
     )
     if message:
         await db.set_last_bot_msg(user_id, message.message_id)

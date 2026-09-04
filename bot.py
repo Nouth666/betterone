@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import sys
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Optional
 
 from aiogram import BaseMiddleware, Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -11,6 +11,7 @@ from aiogram.types import (
     BotCommand,
     BotCommandScopeChat,
     BotCommandScopeDefault,
+    Message,
     TelegramObject,
     Update,
 )
@@ -44,6 +45,32 @@ class ActivityMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+class AlbumMiddleware(BaseMiddleware):
+    """Collects a media group into one handler call with `album` in data."""
+
+    def __init__(self, latency: float = 1.0) -> None:
+        self.latency = latency
+        self.albums: dict[str, list[Message]] = {}
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: Message,
+        data: dict[str, Any],
+    ) -> Optional[Any]:
+        group_id = getattr(event, "media_group_id", None)
+        if not group_id:
+            return await handler(event, data)
+        if group_id in self.albums:
+            self.albums[group_id].append(event)
+            return None  # остальные части альбома проглатываем
+        self.albums[group_id] = [event]
+        await asyncio.sleep(self.latency)
+        parts = sorted(self.albums.pop(group_id, [event]), key=lambda m: m.message_id)
+        data["album"] = parts
+        return await handler(parts[0], data)
+
+
 async def set_commands(bot: Bot) -> None:
     await bot.set_my_commands(
         [BotCommand(command="start", description="Начать сначала")],
@@ -74,6 +101,7 @@ async def main() -> None:
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.update.outer_middleware(ActivityMiddleware())
+    dispatcher.message.outer_middleware(AlbumMiddleware())
 
     dispatcher.include_router(admin.router)
     dispatcher.include_router(settings.router)

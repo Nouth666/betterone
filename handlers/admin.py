@@ -12,8 +12,10 @@ import keyboards as kb
 from states import SectionSG, SettingsSG, WelcomeSG
 from utils import (
     CONTENT_TYPES,
+    album_caption,
     buttons_to_text,
     dumps,
+    extract_album,
     extract_content,
     parse_buttons,
     send_content,
@@ -245,7 +247,12 @@ async def section_screen(section_id: int) -> Optional[tuple[str, InlineKeyboardM
         "SELECT COUNT(DISTINCT user_id) FROM events WHERE type = 'section' AND target = ?",
         (str(section_id),),
     )
-    media = CONTENT_TYPES.get(section["content_type"], "нет") if section["media_id"] else "нет"
+    if section.get("media_group"):
+        media = album_caption(section["media_group"])
+    elif section["media_id"]:
+        media = CONTENT_TYPES.get(section["content_type"], "есть")
+    else:
+        media = "нет"
     body = section["text"] or "— пусто —"
     text = (
         f"📄 <b>{html.escape(section['title'])}</b>\n\n"
@@ -295,19 +302,37 @@ async def add_section_title(message: Message, state: FSMContext) -> None:
     await state.update_data(section_id=section_id)
     await message.answer(
         f"✅ Раздел «{html.escape(title)}» создан.\n\n"
-        "Теперь пришлите его содержимое: текст, фото, видео, GIF или файл с подписью.\n"
+        "Теперь пришлите его содержимое: текст, фото, видео, GIF, файл или "
+        "альбом из нескольких фото — с подписью или без.\n"
         "Можно пропустить и заполнить позже — отправьте <code>-</code>"
     )
 
 
+def _content_fields(message: Message, album: Optional[list]) -> dict:
+    """Single message or a whole album -> fields for the sections table."""
+    bundle = extract_content(message)
+    media = extract_album(album) if album else []
+    bundle["media_group"] = dumps(media)
+    if media:
+        bundle["content_type"] = media[0]["type"]
+        bundle["media_id"] = media[0]["id"]
+        for part in album or []:
+            caption = (part.caption or "").strip()
+            if caption:
+                bundle["text"] = part.html_text
+                break
+    return bundle
+
+
 @router.message(SectionSG.content)
-async def add_section_content(message: Message, state: FSMContext) -> None:
+async def add_section_content(
+    message: Message, state: FSMContext, album: Optional[list] = None
+) -> None:
     data = await state.get_data()
     section_id = data.get("section_id")
     await state.clear()
     if (message.text or "").strip() != "-":
-        bundle = extract_content(message)
-        await db.update_section(section_id, **bundle)
+        await db.update_section(section_id, **_content_fields(message, album))
     screen = await section_screen(section_id)
     await message.answer("✅ Раздел сохранён.")
     if screen:
@@ -346,17 +371,19 @@ async def cb_section_content(callback: CallbackQuery, state: FSMContext) -> None
     await callback.answer()
     await ui(
         callback,
-        "📝 Пришлите новое содержимое раздела: текст, фото, видео, GIF или файл с подписью.\n"
+        "📝 Пришлите новое содержимое раздела: текст, фото, видео, GIF, файл или "
+        "альбом из нескольких фото.\n"
         "Старое будет заменено полностью.",
         kb.back_kb(f"adm:sec:{section_id}"),
     )
 
 
 @router.message(SectionSG.edit_content)
-async def set_section_content(message: Message, state: FSMContext) -> None:
+async def set_section_content(
+    message: Message, state: FSMContext, album: Optional[list] = None
+) -> None:
     data = await state.get_data()
-    bundle = extract_content(message)
-    await db.update_section(data["section_id"], **bundle)
+    await db.update_section(data["section_id"], **_content_fields(message, album))
     await state.clear()
     screen = await section_screen(data["section_id"])
     await message.answer("✅ Содержимое обновлено.")
@@ -433,13 +460,20 @@ async def cb_section_preview(callback: CallbackQuery, bot: Bot) -> None:
         await callback.answer("Раздел удалён", show_alert=True)
         return
     await callback.answer("Отправил предпросмотр")
+    preview_text = section["text"]
+    if not preview_text:
+        if section.get("media_group"):
+            preview_text = f"<b>{html.escape(section['title'])}</b>"
+        elif not section["media_id"]:
+            preview_text = "<i>Содержимое ещё не заполнено.</i>"
     await send_content(
         bot,
         callback.from_user.id,
         section["content_type"],
-        section["text"] or "<i>Содержимое ещё не заполнено.</i>",
+        preview_text,
         section["media_id"],
         await kb.section_kb(section),
+        section.get("media_group"),
     )
 
 
